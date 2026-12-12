@@ -14,7 +14,12 @@
 #include <unistd.h>
 
 static_assert(sizeof(OniFrame)==80 && offsetof(OniFrame,timestamp)==24,"unsupported OpenNI frame ABI");
+#if defined(__x86_64__) && ONI_VERSION_BUILD == 85
+// The x64 astra_camera OpenNI runtime uses three 256-byte strings.
+static_assert(sizeof(OniDeviceInfo)==772 && offsetof(OniDeviceInfo,usbVendorId)==768,"unsupported x64 device ABI");
+#else
 static_assert(sizeof(OniDeviceInfo)==1028,"unsupported OpenNI device ABI");
+#endif
 
 struct D2Device {
     OniDeviceHandle device=nullptr;

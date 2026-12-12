@@ -1,0 +1,120 @@
+#!/usr/bin/python3
+"""D2 深度预览，订阅毫米深度图，按需发布无标注的伪彩图。"""
+import os
+import signal
+import sys
+import time
+
+import cv2
+import numpy as np
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.signals import SignalHandlerOptions
+from sensor_msgs.msg import Image
+
+WINDOW = "Orbbec D2 | Depth"
+W, H = 640, 400
+NEAR, FAR = 300, 1300
+WHITE = (240, 240, 240)
+
+# 固定色标，避免画面中的最远物体改变其他像素的颜色。
+SCALE = cv2.applyColorMap(np.linspace(255, 0, FAR - NEAR + 1, dtype=np.uint8),
+                          cv2.COLORMAP_TURBO).reshape(-1, 3)
+LUT = np.full((65536, 3), 70, dtype=np.uint8)
+LUT[0] = 0
+LUT[NEAR:FAR+1] = SCALE
+
+
+def center_label(depth):
+    box = depth[H//2-10:H//2+11, W//2-10:W//2+11]
+    valid = box[(box >= NEAR) & (box <= FAR)]
+    if valid.size:
+        return f"{np.median(valid):g} mm"
+    return "Out of range" if box.any() else "No return"
+
+
+def display(image, status):
+    canvas = cv2.copyMakeBorder(image, 0, 60, 0, 0, cv2.BORDER_CONSTANT, value=(25, 25, 25))
+    cv2.rectangle(canvas, (W//2-10, H//2-10), (W//2+10, H//2+10), WHITE, 1)
+    cv2.putText(canvas, status, (12, H+22), cv2.FONT_HERSHEY_SIMPLEX, 0.58, WHITE, 1, cv2.LINE_AA)
+    cv2.putText(canvas, "Q / Esc: exit", (510, H+22), cv2.FONT_HERSHEY_SIMPLEX, 0.5, WHITE, 1, cv2.LINE_AA)
+    canvas[H+35:H+48, 84:294] = SCALE[np.linspace(0, FAR - NEAR, 210, dtype=int)]
+    for x, text in ((12, "300 mm"), (302, "1300 mm"), (399, "Gray: out of range")):
+        cv2.putText(canvas, text, (x, H+48), cv2.FONT_HERSHEY_SIMPLEX, 0.5, WHITE, 1, cv2.LINE_AA)
+    cv2.imshow(WINDOW, canvas)
+
+
+def window_open():
+    if (cv2.waitKey(1) & 255) in (27, ord("q"), ord("Q")):
+        return False
+    try:
+        visible = cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE)
+        if visible < 0:  # Ubuntu 上的 OpenCV 4.5 GTK3 不支持 VISIBLE。
+            return cv2.getWindowProperty(WINDOW, cv2.WND_PROP_AUTOSIZE) >= 0
+        return visible > 0
+    except cv2.error:
+        return False
+
+
+def view(node, stopping):
+    publisher = node.create_publisher(Image, "depth/image_color", qos_profile_sensor_data)
+    last_frame = None
+
+    def receive(msg):
+        nonlocal last_frame
+        if ((msg.encoding, msg.width, msg.height, msg.is_bigendian) != ("16UC1", W, H, 0)
+                or msg.step < 2 * W or len(msg.data) != H * msg.step):
+            node.get_logger().warning("需要 640x400 小端 16UC1 深度图", throttle_duration_sec=5.0)
+            return
+        depth = np.ndarray((H, W), dtype="<u2", buffer=msg.data, strides=(msg.step, 2))
+        image = np.take(LUT, depth, axis=0, mode="clip")
+        if publisher.get_subscription_count():
+            publisher.publish(Image(header=msg.header, width=W, height=H, encoding="bgr8",
+                                    step=W * 3, data=image.tobytes()))
+        display(image, "Center 21x21: " + center_label(depth))
+        last_frame = time.monotonic()
+
+    node.create_subscription(Image, "depth/image_raw", receive, qos_profile_sensor_data)
+    blank = np.zeros((H, W, 3), dtype=np.uint8)
+    display(blank, "Waiting for depth/image_raw")
+    while not stopping() and rclpy.ok() and window_open():
+        rclpy.spin_once(node, timeout_sec=0.025)
+        if last_frame is not None and time.monotonic() - last_frame > 1:
+            last_frame = None
+            display(blank, "Waiting for depth/image_raw")
+
+
+def main():
+    if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+        print("未检测到图形会话，请在桌面终端运行 d2_viewer。", file=sys.stderr)
+        return 2
+    # launch and the foreground terminal may both deliver SIGINT. Finish
+    # the current frame and close the ROS node once, without interrupting cleanup.
+    stop = False
+
+    def request_stop(*_):
+        nonlocal stop
+        stop = True
+
+    signal.signal(signal.SIGINT, request_stop)
+    signal.signal(signal.SIGTERM, request_stop)
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    node = rclpy.create_node("d2_viewer", namespace="/d2")
+    try:
+        cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
+        view(node, lambda: stop)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    except cv2.error as error:
+        print(f"OpenCV 预览失败，{error}", file=sys.stderr)
+        return 2
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+        cv2.destroyAllWindows()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,10 +1,25 @@
-# D2 SDK · Linux ARM64 原生适配
+# D2 SDK · Linux ARM64 和 x86_64 原生适配
 
-适用于本项目实机 `Mx6000 TornadoD2 / RA3016 / firmware 5.8.23 / USB 2bc5:060d`。固定上游为 OpenNI 2.3.0.86 beta6 ARM64；源码模块版本0.2.0。采用独立版本目录，不覆盖系统运行库。
+适用于 `Mx6000 TornadoD2 / USB 2bc5:060d`。ARM64 使用 OpenNI 2.3.0.86 beta6，x86_64 使用 astra_camera 附带的 OpenNI 2.3.0.85。采用独立版本目录，不覆盖系统运行库。
+
+## Linux x86_64 快速启动
+
+在仓库根目录运行以下命令。将第一行指向含有 `openni2_redist/x64` 和 `include/openni2` 的 astra_camera 源码目录。打包只接受指定哈希的原库和全新输出目录。已构建时可以直接执行最后一行。
+
+```bash
+ASTRA="$HOME/Orbbec_SDK/ros2_astra_camera/astra_camera"
+python3 sdk/package.py --astra-x64 "$ASTRA" --output build/d2-x64
+cmake -S sdk -B build/sdk-x64 -DD2_PACKAGE="$PWD/build/d2-x64" -DCMAKE_BUILD_TYPE=Release
+cmake --build build/sdk-x64 -j2
+ctest --test-dir build/sdk-x64 --output-on-failure
+python3 sdk/examples/depth_preview.py build/d2-x64 --preview
+```
+
+预览需要 NumPy 和 OpenCV。按 Q 或 Esc 退出。将 `--preview` 换成 `--seconds 10` 可只做统计。中心值按 21×21 区域的非零读数计算，中位数超出 300–1300 毫米时标为超量程。运行时请关闭其他占用相机的进程，包括 ROS 驱动。x86_64 已实测标准深度与红外，以下高清模式记录来自 ARM64。
 
 ## 做了什么
 
-- 专用`liborbbec.so`在原始文件偏移`0xf9dc2`将枚举PID `0300`替换为`060d`，只改变2字节；原始完整SHA256及45项表先验证。标准OpenNI客户端可直接发现D2，不需要Python内存补丁。这是D2专用副本，不再支持被替换的旧PID0300。
+- 打包器先校验完整 SHA256 和枚举表，再在专用副本中把 PID `0300` 替换为 `060d`，只改动两个字节。ARM64 为 45 项表，PID 文件偏移 `0xf9dc2`。x86_64 为 44 项表，PID 文件偏移 `0x102e42`。此副本不再支持旧 PID 0300。
 - `libd2sdk.so`提供小型C ABI。传入实际输出尺寸640×400时，底层深度请求400×640；返回两套尺寸，不把请求坐标冒充输出坐标。
 - 复制并紧凑排列帧缓冲区，深度输出前8个样本置为无效零。原厂帧不被修改。由驱动旋转后覆盖原始16字节导致的无效样本不能恢复。
 - 直接读取120字节原生标定，不依赖会返回假阴性的属性支持查询。返回原厂30个float，不猜测它们与旋转后图像、红外或UVC彩色的配准关系。
@@ -15,7 +30,7 @@
 
 上游闭源核心和固件未重写。早期USB2高清约7.25fps；本机改为USB3后直接请求高清30fps已实测约30.16fps，因此不能把USB2结论推广到USB3。固件模式表仍列高清5fps，新适配层明确标注USB3实验模式，不修改固件或枚举原始表。没有启用几何配准、曝光硬同步或活体判定。RGB仍走独立UVC接口。
 
-## 构建
+## Linux ARM64 构建
 
 先在电脑或X5生成一个全新的包目录。`--upstream`必须是原版`Include/`及`libs/`的父目录；`--platform-headers`用同版本官方SDK的通用头补齐该ARM压缩包遗漏的OniPlatform/OniVersion/Linux头，不使用Windows二进制。已有包目录会拒绝覆盖。
 

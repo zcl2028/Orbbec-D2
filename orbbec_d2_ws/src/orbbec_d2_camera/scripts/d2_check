@@ -1,0 +1,98 @@
+#!/usr/bin/python3
+"""Check D2 ROS images in memory, without opening the USB device."""
+
+import argparse
+import math
+import time
+
+import numpy as np
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.utilities import remove_ros_args
+from sensor_msgs.msg import Image
+
+
+class Stream:
+    def __init__(self, topic, encoding, frame_id, target):
+        self.topic = topic
+        self.target = target
+        step = 640 * (3 if encoding == 'bgr8' else 2)
+        self.layout = (640, 400, encoding, frame_id, step, 400 * step)
+        self.count = self.bad_layout = self.bad_stamp = self.nonzero = 0
+        self.first = self.last = self.stamp = 0
+
+    def receive(self, msg):
+        if self.count >= self.target:
+            return
+        self.last = time.monotonic()
+        if not self.count:
+            self.first = self.last
+        self.count += 1
+        stamp = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+        self.bad_stamp += stamp <= self.stamp
+        self.stamp = stamp
+        if (msg.width, msg.height, msg.encoding, msg.header.frame_id,
+                msg.step, len(msg.data)) != self.layout:
+            self.bad_layout += 1
+            return
+        if msg.encoding == 'bgr8':
+            b, g, r = np.frombuffer(msg.data, np.uint8).reshape(-1, 3).T
+            pixels = b | g | r
+        else:
+            pixels = np.frombuffer(msg.data, np.uint16)
+        self.nonzero += np.count_nonzero(pixels)
+
+    def report(self, min_fps):
+        fps = (self.count - 1) / (self.last - self.first) if self.last > self.first else 0
+        fraction = self.nonzero / max(1, (self.count - self.bad_layout) * 640 * 400)
+        passed = (self.count == self.target and fps >= min_fps and fraction > 0
+                  and not self.bad_stamp and not self.bad_layout)
+        print(f"{'PASS' if passed else 'FAIL'} {self.topic} frames={self.count}/{self.target} "
+              f"fps={fps:.2f} nonzero={fraction * 100:.4g}% bad_stamp={self.bad_stamp} "
+              f"bad_layout={self.bad_layout}")
+        return passed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--ir', action='store_true', help='also check infrared')
+    parser.add_argument('--color', action='store_true', help='also check colorized depth')
+    parser.add_argument('--frames', type=int, default=60, help='frames per stream (default 60)')
+    parser.add_argument('--timeout', type=float, default=12, help='overall seconds (default 12)')
+    parser.add_argument('--min-fps', type=float, default=0, help='minimum receive rate')
+    args = parser.parse_args(remove_ros_args()[1:])
+    if args.frames < 2 or not 0 < args.timeout < math.inf or not 0 <= args.min_fps < math.inf:
+        parser.error('require --frames >= 2, finite --timeout > 0 and finite --min-fps >= 0')
+
+    depth_frame = 'd2_depth_optical_frame'
+    streams = [Stream('/d2/depth/image_raw', '16UC1', depth_frame, args.frames)]
+    if args.ir:
+        streams.append(Stream('/d2/ir/image_raw', 'mono16', 'd2_ir_optical_frame', args.frames))
+    if args.color:
+        streams.append(Stream('/d2/depth/image_color', 'bgr8', depth_frame, args.frames))
+
+    rclpy.init()
+    node = None
+    try:
+        node = rclpy.create_node('d2_check')
+        for stream in streams:
+            node.create_subscription(Image, stream.topic, stream.receive, qos_profile_sensor_data)
+        deadline = time.monotonic() + args.timeout
+        while rclpy.ok() and any(s.count < args.frames for s in streams):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            rclpy.spin_once(node, timeout_sec=min(remaining, 0.2))
+    except (KeyboardInterrupt, ExternalShutdownException):
+        return 130
+    finally:
+        if node is not None:
+            node.destroy_node()
+        rclpy.try_shutdown()
+    results = [s.report(args.min_fps) for s in streams]
+    return 0 if all(results) else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

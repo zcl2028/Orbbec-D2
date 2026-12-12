@@ -1,5 +1,11 @@
 # 官方下载与依赖
 
+## Linux x86_64 和 ROS 2 Humble
+
+使用 `OpenNI_SDK_ROS2_v1.0.2_20220809_b32e47_linux.tar.zip` 内的 OpenNI 2.3.0.85。解压 ZIP 和内层 tar.gz 后，将含有 `include/openni2` 和 `openni2_redist/x64` 的 `astra_camera` 目录传给 `sdk/package.py --astra-x64`。打包器会校验运行库哈希。详见 [ROS 2 工作空间](../orbbec_d2_ws/README.md)或[独立 SDK 示例](../sdk/README.md)。
+
+## Windows 和 Linux ARM64
+
 官方 OpenNI 发布页：[v2.3.0.86-beat6](https://github.com/orbbec/OpenNI_SDK/releases/tag/v2.3.0.86-beat6)。tag 的 beat6 是上游原拼写，资产名使用 beta6。下载清单和本地计算 SHA-256 见 [upstream-downloads.json](../evidence/upstream-downloads.json)。只有 Windows 驱动 ZIP 的哈希另与发布页对照；其他值用于锁定本次所用文件，不是独立厂商签名。
 
 | 文件 | 用途 |

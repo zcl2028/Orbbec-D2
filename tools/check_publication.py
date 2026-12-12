@@ -3,18 +3,27 @@ import ast
 import json
 from pathlib import Path
 import re
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 SKIP = {'.git', '.venv', '__pycache__', 'build', 'downloads', 'local', 'openni_runtime'}
 BAD_NAMES = {'credentials.json', 'screen_auth.json', 'screen_face.json', 'screen_face_ir.json',
              'factory_activation.json', '.vision_env'}
 BINARY = {'.dll', '.so', '.exe', '.onnx', '.pgm', '.raw', '.npy', '.npz', '.pem', '.key'}
+ROS_OUTPUTS = tuple(Path('orbbec_d2_ws') / part for part in ('build', 'install', 'log', 'vendor/d2'))
 
 
 def check():
     errors, count = [], 0
+    # Ignore local colcon/SDK outputs only after checking that none are staged or tracked.
+    in_checkout = (ROOT / '.git').exists()
+    if in_checkout:
+        tracked = subprocess.check_output(['git', 'ls-files', '--', *ROS_OUTPUTS], cwd=ROOT, text=True)
+        errors.extend(name + ': tracked ROS build or SDK output' for name in tracked.splitlines())
     for file in ROOT.rglob('*'):
         rel = file.relative_to(ROOT)
+        if in_checkout and any(rel.is_relative_to(path) for path in ROS_OUTPUTS):
+            continue
         if any(part in SKIP for part in rel.parts) or not file.is_file():
             continue
         count += 1
@@ -22,10 +31,11 @@ def check():
             errors.append(str(rel) + ': private/vendor artifact')
         if file.stat().st_size > 5 * 1024 * 1024:
             errors.append(str(rel) + ': unexpected large file')
-        if file.suffix not in {'.py', '.md', '.json', '.cpp', '.h', '.cmd', '.ps1', '.txt', '.qml'}:
+        python_source = file.suffix == '.py' or file.name in {'d2_check', 'd2_viewer'}
+        if not python_source and file.suffix not in {'.md', '.json', '.cpp', '.h', '.cmd', '.ps1', '.txt', '.qml'}:
             continue
         text = file.read_text(encoding='utf-8-sig')
-        if file.suffix == '.py':
+        if python_source:
             ast.parse(text, filename=str(rel))
         if file.suffix == '.json':
             json.loads(text)
